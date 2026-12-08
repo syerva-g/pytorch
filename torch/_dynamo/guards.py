@@ -18,6 +18,7 @@ program state, tensor properties, or control flow.
 from __future__ import annotations
 
 import builtins
+import cmath
 import collections
 import contextlib
 import copyreg
@@ -2712,14 +2713,26 @@ class GuardBuilder(GuardBuilderBase):
             raise AssertionError(f"No constant base type found for {type(val)}")
 
         base_value = base_type(val)
-        code = [f"{base_type.__name__}({ref}) == {base_value!r}"]
 
-        def check_fn(x: object) -> bool:
-            # Mirrors _constant_subclass_base_value: base_type is a union of
-            # int/float/str/complex, none of which typecheck against an opaque arg,
-            # but x is an instance of base_type by construction.
-            # pyrefly: ignore[bad-argument-type, no-matching-overload]
-            return base_type(x) == base_value
+        # NaN != NaN, so comparing a NaN with == would fail on the very value the
+        # guard was built from. Check for NaN instead, as EQUALS_MATCH does for
+        # plain float and complex values.
+        if isinstance(base_value, (float, complex)) and cmath.isnan(base_value):
+            code = [f"cmath.isnan({base_type.__name__}({ref}))"]
+
+            def check_fn(x: object) -> bool:
+                # pyrefly: ignore[bad-argument-type, no-matching-overload]
+                return cmath.isnan(base_type(x))
+
+        else:
+            code = [f"{base_type.__name__}({ref}) == {base_value!r}"]
+
+            def check_fn(x: object) -> bool:
+                # Mirrors _constant_subclass_base_value: base_type is a union of
+                # int/float/str/complex, none of which typecheck against an opaque
+                # arg, but x is an instance of base_type by construction.
+                # pyrefly: ignore[bad-argument-type, no-matching-overload]
+                return base_type(x) == base_value
 
         self.get_guard_manager(guard).add_lambda_guard(
             check_fn,

@@ -21181,6 +21181,42 @@ def forward(self, L_x_ : torch.Tensor):
         self.assertEqual(r9.item(), 4)
         self.assertEqual(cnt.frame_count, 2)
 
+    def test_constant_subclass_guard_nan(self):
+        # NaN != NaN, so the guard on a NaN float or complex subclass value must
+        # not compare with ==: it would fail on the frame it was built from.
+        class MyFloat(float):
+            pass
+
+        class MyComplex(complex):
+            pass
+
+        nan = float("nan")
+        cnt = torch._dynamo.testing.CompileCounter()
+
+        # Default argument, as in https://github.com/pytorch/pytorch/issues/207949
+        def f(x, a=MyFloat(nan)):
+            return x + torch.tensor(float(a))
+
+        x = torch.ones(2)
+        self.assertEqual(torch.compile(f, backend=cnt)(x), f(x))
+        self.assertEqual(cnt.frame_count, 1)
+
+        cnt.clear()
+
+        @torch.compile(backend=cnt, fullgraph=True)
+        def g(x, y):
+            return x * abs(y)
+
+        for y in (MyFloat(nan), MyFloat(nan), MyComplex(nan, 1.0)):
+            self.assertEqual(g(x, y), x * abs(y))
+        # Another NaN of the same type passes the guard; the complex NaN is a
+        # different type and recompiles once.
+        self.assertEqual(cnt.frame_count, 2)
+
+        # A non-NaN value fails the NaN guard and recompiles.
+        self.assertEqual(g(x, MyFloat(2.5)), x * 2.5)
+        self.assertEqual(cnt.frame_count, 3)
+
     def test_sequence_iter_setstate_negative_clamps(self):
         # CPython iter_setstate clamps a negative index to 0.
         class Seq:
